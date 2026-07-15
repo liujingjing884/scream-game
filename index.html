@@ -1,0 +1,606 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>啊啊啊·砸小人</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body {
+    background:#1a1a1a; color:#eee; min-height:100vh;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    font-family:"PingFang SC","Microsoft YaHei",sans-serif; gap:10px; padding:12px;
+  }
+  #stage { position:relative; width:min(960px,96vw); }
+  canvas { width:100%; display:block; border-radius:10px; box-shadow:0 10px 40px rgba(0,0,0,.6); touch-action:none; -webkit-user-select:none; user-select:none; }
+  #subtitle {
+    position:absolute; left:50%; bottom:12px; transform:translateX(-50%);
+    background:#111; color:#fff; font-size:20px; font-weight:700;
+    padding:6px 18px; border-radius:4px; max-width:90%; white-space:nowrap;
+    overflow:hidden; text-overflow:ellipsis; opacity:0; transition:opacity .2s;
+    pointer-events:none;
+  }
+  #micbar {
+    display:flex; align-items:center; gap:10px; width:min(960px,96vw);
+    background:#252525; border-radius:8px; padding:8px 14px; font-size:14px;
+  }
+  #volwrap { flex:1; height:14px; background:#111; border-radius:7px; overflow:hidden; position:relative; }
+  #vol { height:100%; width:0%; background:linear-gradient(90deg,#4a4,#cc3,#e33); }
+  #thmark { position:absolute; top:-2px; bottom:-2px; width:3px; background:#fff; border-radius:2px; left:20%; }
+  #sens { width:110px; accent-color:#8a8; }
+  #modeTag { background:#333; padding:2px 10px; border-radius:10px; font-size:12px; color:#aaa; white-space:nowrap; }
+  #overlay {
+    position:absolute; inset:0; background:rgba(20,20,20,.9); border-radius:10px;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:14px; text-align:center; padding:20px; overflow-y:auto;
+  }
+  #overlay h1 { font-size:34px; letter-spacing:2px; }
+  #overlay p { color:#bbb; font-size:15px; line-height:1.7; max-width:600px; }
+  .btn {
+    font-size:18px; font-weight:700; padding:12px 28px; border:none; border-radius:10px;
+    cursor:pointer; background:#eee; color:#111; transition:transform .1s;
+  }
+  .btn:hover { transform:scale(1.05); }
+  .btn.alt { background:#444; color:#eee; }
+  #err { color:#e88; font-size:14px; min-height:18px; }
+  #hint { color:#777; font-size:12px; }
+  @media (max-width:640px){
+    body { padding:6px; gap:6px; }
+    #overlay { gap:10px; padding:14px; }
+    #overlay h1 { font-size:22px; }
+    #overlay p { font-size:12px; line-height:1.6; }
+    .btn { font-size:15px; padding:10px 18px; }
+    #micbar { font-size:12px; padding:6px 10px; gap:6px; }
+    #sens { width:70px; }
+    #subtitle { font-size:14px; bottom:8px; padding:4px 12px; }
+    #hint { font-size:10px; }
+  }
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <canvas id="cv" width="960" height="540"></canvas>
+  <div id="subtitle"></div>
+  <div id="overlay">
+    <h1>😱 啊啊啊 · 砸小人</h1>
+    <p><b>啊啊啊模式（推荐）</b>：一把巨锤悬在小人头上跟着他跑。<br>
+       你对着麦克风<b>「啊————」</b>，喊得越响锤子压得越快；<br>
+       一停锤子就弹回去。掐准时机一嗓子把小人拍扁！连击越砸越爽。<br><br>
+       <b>喊词模式</b>：屏幕出词（钢琴/炸弹/马桶…），喊出词对应物体砸下来；<br>
+       识别不了也没关系——持续大吼一秒也算你过。</p>
+    <div style="display:flex;gap:14px;flex-wrap:wrap;justify-content:center">
+      <button class="btn" id="btnScream">😱 啊啊啊模式</button>
+      <button class="btn alt" id="btnWord">🗣️ 喊词模式</button>
+    </div>
+    <div id="err"></div>
+    <div id="hint">需授权麦克风 · 开始后自动校准环境噪音，白线=触发阈值 · 备用：按住画面 / J 键 = 模拟喊叫</div>
+  </div>
+</div>
+
+<div id="micbar">
+  <span>🎙️</span>
+  <div id="volwrap"><div id="vol"></div><div id="thmark"></div></div>
+  <span id="modeTag">未开始</span>
+  <label style="display:flex;align-items:center;gap:6px;color:#999;font-size:12px">
+    灵敏度 <input type="range" id="sens" min="1" max="100" value="70">
+  </label>
+</div>
+
+<script>
+'use strict';
+const cv=document.getElementById('cv'), ctx=cv.getContext('2d');
+let W=960, H=540, GROUND=468, dpr=1;
+const $=id=>document.getElementById(id);
+function resize(){
+  const portrait=window.innerHeight>window.innerWidth;
+  W=portrait?540:960;
+  H=portrait?720:540;
+  GROUND=H-72;
+  dpr=Math.min(2,window.devicePixelRatio||1);
+  cv.width=W*dpr; cv.height=H*dpr;
+  if(typeof hammer!=='undefined'){ hammer.x=Math.min(hammer.x,W-40); }
+  if(typeof men!=='undefined') for(const m of men) m.x=Math.max(40,Math.min(m.x,W-40));
+}
+window.addEventListener('resize',resize);
+window.addEventListener('orientationchange',()=>setTimeout(resize,200));
+resize();
+
+/* ================= 音频：音量 + 自动校准 ================= */
+let audioCtx, analyser, micData;
+let vol=0, noiseFloor=0.01, loud=0, loudDur=0, simKey=false;
+async function initMic(){
+  const stream=await navigator.mediaDevices.getUserMedia({
+    audio:{ echoCancellation:false, noiseSuppression:false, autoGainControl:true }
+  });
+  audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+  const src=audioCtx.createMediaStreamSource(stream);
+  analyser=audioCtx.createAnalyser(); analyser.fftSize=1024;
+  src.connect(analyser);
+  micData=new Uint8Array(analyser.fftSize);
+}
+function threshold(){
+  // 灵敏度越高，阈值越低。噪音地板自动垫底。
+  const s=$('sens').value/100;                       // 0.01~1
+  return noiseFloor*1.6 + 0.005 + (1-s)*0.09;
+}
+function readVol(){
+  if(analyser){
+    analyser.getByteTimeDomainData(micData);
+    let sum=0;
+    for(let i=0;i<micData.length;i++){ const d=(micData[i]-128)/128; sum+=d*d; }
+    const rms=Math.sqrt(sum/micData.length);
+    vol=vol*0.5+rms*0.5;
+    // 环境噪音地板：只向下快速收敛，向上极慢，避免把喊声学进去
+    if(vol<noiseFloor) noiseFloor=noiseFloor*0.95+vol*0.05;
+    else noiseFloor=Math.min(noiseFloor*1.0005+0.00001, 0.06);
+  }
+  if(simKey) vol=Math.max(vol,0.28);
+  const th=threshold();
+  loud=Math.max(0, Math.min(1,(vol-th)/0.10));
+  loudDur = loud>0.05 ? loudDur+1 : 0;
+  $('vol').style.width=Math.min(100, vol*420)+'%';
+  $('thmark').style.left=Math.min(96, th*420)+'%';
+}
+
+/* ================= 通用状态 ================= */
+let running=false, mode=null;           // 'scream' | 'word'
+let score=0, combo=0, comboTimer=0, best=+(safeGet('hcz_best')||0);
+let shake=0, particles=[], flashText=null, ahParts=[];
+function safeGet(k){ try{ return localStorage.getItem(k); }catch(_){ return null; } }
+function safeSet(k,v){ try{ localStorage.setItem(k,v); }catch(_){} }
+
+/* 小人（支持多个） */
+const TAUNTS=['就这？','砸不到我~','喊大声点！','来啊来啊！','太慢啦','嗓子哑了吧？','我可是很快的'];
+const ESCAPE_TAUNTS=['哈哈躲开了！','差一点哦~','再喊响点！'];
+function newMan(x){
+  return { x:x!=null?x:100+Math.random()*(W-200), dir:Math.random()<.5?-1:1,
+           phase:Math.random()*6, h:66, alive:true, deadT:0,
+           bubble:null, bubbleT:0, tauntCd:120+Math.random()*240 };
+}
+let men=[newMan(480)];
+
+function squash(m){
+  m.alive=false; m.deadT=0; m.bubble='啊！！'; m.bubbleT=50;
+  spawnParticles(m.x,GROUND-30,26);
+  score++; combo++; comboTimer=210;
+  if(score>best){ best=score; safeSet('hcz_best',best); }
+  shake=Math.max(shake,14);
+  flashText={t: combo>1?`连击 x${combo}！`:'拍扁！ +1', age:0};
+  sfxHit();
+}
+function updateMen(){
+  const targetCount = score>=12?3 : score>=5?2 : 1;
+  while(men.length<targetCount) men.push(newMan());
+  for(const m of men){
+    if(m.alive){
+      let sp=Math.min(6, 1.7+score*0.12);
+      // 躲避
+      let danger=null;
+      if(mode==='scream' && hammer.vy>3) danger=hammer.x;
+      if(mode==='word' && obj && obj.state==='fall' && obj.y>0) danger=obj.x;
+      if(danger!=null && Math.abs(danger-m.x)<150){ m.dir=m.x<danger?-1:1; sp*=1.9; }
+      else if(Math.random()<0.008) m.dir*=-1;
+      m.x+=m.dir*sp;
+      if(m.x<40){ m.x=40; m.dir=1; }
+      if(m.x>W-40){ m.x=W-40; m.dir=-1; }
+      m.phase+=sp*0.09;
+      if(--m.tauntCd<=0){
+        m.bubble=TAUNTS[(Math.random()*TAUNTS.length)|0]; m.bubbleT=90;
+        m.tauntCd=260+Math.random()*300;
+      }
+    } else if(++m.deadT>70){
+      m.alive=true; m.x=Math.random()<.5?60:W-60; m.dir=m.x<W/2?1:-1;
+    }
+    if(m.bubbleT>0) m.bubbleT--;
+  }
+  if(comboTimer>0 && --comboTimer===0) combo=0;
+}
+
+/* ================= 模式一：啊啊啊巨锤 ================= */
+const hammer={ x:480, y:70, vy:0, w:170, h:64, rest:70, slammed:false };
+function updateHammer(){
+  // 跟踪最近的活小人（有延迟，需要预判时机）
+  const alive=men.filter(m=>m.alive);
+  if(alive.length){
+    let nearest=alive[0];
+    for(const m of alive) if(Math.abs(m.x-hammer.x)<Math.abs(nearest.x-hammer.x)) nearest=m;
+    const ease=Math.max(0.03, 0.065-score*0.0012);
+    hammer.x+=(nearest.x-hammer.x)*ease;
+  }
+  // 音量→下压
+  if(loud>0.02) hammer.vy+=0.55+loud*2.4;
+  else hammer.vy-=1.25;
+  hammer.vy=Math.max(-13, Math.min(26, hammer.vy));
+  hammer.y+=hammer.vy;
+  if(hammer.y<hammer.rest){ hammer.y=hammer.rest; hammer.vy=0; }
+  const bottom=hammer.y+hammer.h;
+  // 砸中判定
+  if(hammer.vy>2 && bottom>=GROUND-66){
+    for(const m of men)
+      if(m.alive && Math.abs(hammer.x-m.x)<hammer.w/2+10) squash(m);
+  }
+  // 触地
+  if(bottom>=GROUND){
+    hammer.y=GROUND-hammer.h;
+    if(hammer.vy>5){ shake=Math.max(shake,hammer.vy*0.7); spawnParticles(hammer.x,GROUND,12); sfxThud(); }
+    hammer.vy=-Math.abs(hammer.vy)*0.32;
+  }
+}
+function drawHammer(){
+  ctx.save();
+  ctx.fillStyle='#141414';
+  // 活塞杆
+  ctx.fillRect(hammer.x-13,-20,26,hammer.y+22);
+  // 锤头
+  const x=hammer.x, y=hammer.y;
+  roundRectP(ctx,x-hammer.w/2,y,hammer.w,hammer.h,8); ctx.fill();
+  // 高光缝
+  ctx.strokeStyle='#e4e2dd'; ctx.lineWidth=3;
+  ctx.beginPath(); ctx.moveTo(x-hammer.w/2+14,y+16); ctx.lineTo(x+hammer.w/2-14,y+16); ctx.stroke();
+  // 底缘
+  ctx.fillRect(x-hammer.w/2-8,y+hammer.h-10,hammer.w+16,10);
+  ctx.restore();
+}
+
+/* ================= 模式二：喊词掉物 ================= */
+const ITEMS=[
+  { word:'钢琴',   alt:['钢琴','刚琴','港琴','钢秦','钢禽'],        w:170,h:110, draw:drawPiano },
+  { word:'冰箱',   alt:['冰箱','兵相','冰想','病相','并向'],        w:90, h:150, draw:drawFridge },
+  { word:'炸弹',   alt:['炸弹','炸蛋','榨蛋','扎单','咋淡'],        w:90, h:100, draw:drawBomb },
+  { word:'陨石',   alt:['陨石','运势','孕石','晕石','韵诗','允时'], w:120,h:110, draw:drawMeteor },
+  { word:'马桶',   alt:['马桶','马通','麻桶','吗同'],              w:90, h:110, draw:drawToilet },
+  { word:'保险箱', alt:['保险箱','保险想','宝显箱'],               w:110,h:110, draw:drawSafe },
+];
+let obj=null, target=null, wordTimer=0, lockMatch=false;
+const WORD_TIME=12*60;
+function nextWord(){
+  let n; do{ n=ITEMS[(Math.random()*ITEMS.length)|0]; }while(target&&n===target&&ITEMS.length>1);
+  target=n; wordTimer=WORD_TIME; lockMatch=false;
+}
+function trigger(){
+  const alive=men.filter(m=>m.alive);
+  if(obj||!alive.length) return;
+  lockMatch=true;
+  const power=Math.min(1,Math.max(0.2, loud+0.25));
+  const tgt=alive[(Math.random()*alive.length)|0];
+  const lead=tgt.dir*Math.min(6,1.7+score*0.12)*(36-power*14);
+  let x=Math.max(70,Math.min(W-70,tgt.x+lead));
+  obj={ item:target, x, y:-140, vy:2+power*3, ay:0.32+power*0.55,
+        scale:0.8+power*0.55, state:'fall', t:0, hit:false };
+  sfxWhistle(power);
+}
+function updateObj(){
+  if(!obj){
+    if(men.some(m=>m.alive)){
+      wordTimer--;
+      if(wordTimer<=0) nextWord();
+      // 兜底：识别失败但持续大吼 ~0.9 秒也触发
+      if(!lockMatch && loudDur>55){ showSubtitle('吼得够响，算你过！💥'); trigger(); loudDur=0; }
+    }
+    return;
+  }
+  if(obj.state==='fall'){
+    obj.vy+=obj.ay; obj.y+=obj.vy;
+    const bottom=obj.y+obj.item.h*obj.scale/2, halfW=obj.item.w*obj.scale/2;
+    if(!obj.hit && bottom>=GROUND-58){
+      for(const m of men)
+        if(m.alive && Math.abs(obj.x-m.x)<halfW+12){ obj.hit=true; squash(m); break; }
+    }
+    if(bottom>=GROUND){
+      obj.y=GROUND-obj.item.h*obj.scale/2; obj.state='landed'; obj.t=0;
+      spawnParticles(obj.x,GROUND,14);
+      if(!obj.hit){
+        combo=0;
+        const m=men[0];
+        m.bubble=ESCAPE_TAUNTS[(Math.random()*ESCAPE_TAUNTS.length)|0]; m.bubbleT=90;
+        flashText={t:'被躲开了！',age:0}; shake=8; sfxThud();
+      }
+      if(obj.item.word==='炸弹'){ shake=18; spawnParticles(obj.x,GROUND-20,30); sfxHit(); }
+    }
+  } else if(++obj.t>55){ obj=null; nextWord(); }
+}
+
+/* ================= 语音识别（喊词模式用） ================= */
+let rec=null;
+function initSpeech(){
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!SR) return false;
+  rec=new SR();
+  rec.lang='zh-CN'; rec.continuous=true; rec.interimResults=true;
+  rec.onresult=e=>{
+    let txt='';
+    for(let i=e.resultIndex;i<e.results.length;i++) txt+=e.results[i][0].transcript;
+    txt=txt.trim();
+    if(txt) showSubtitle(txt);
+    if(!target||lockMatch||obj) return;
+    const tail=txt.replace(/[\s，。！？!?.、~]/g,'').slice(-12);
+    if(target.alt.some(a=>tail.includes(a))) trigger();
+  };
+  rec.onerror=e=>{
+    if(e.error==='network') showSubtitle('⚠️ 语音识别连不上网，大吼一秒也能触发');
+  };
+  rec.onend=()=>{ if(running&&mode==='word'){ try{rec.start();}catch(_){} } };
+  try{ rec.start(); }catch(_){}
+  return true;
+}
+
+/* ================= 音效 ================= */
+function beep(freq,dur,type,gain,slide){
+  if(!audioCtx) return;
+  const o=audioCtx.createOscillator(), g=audioCtx.createGain();
+  o.type=type||'sine'; o.frequency.value=freq;
+  if(slide) o.frequency.exponentialRampToValueAtTime(slide,audioCtx.currentTime+dur);
+  g.gain.value=gain||0.15; g.gain.exponentialRampToValueAtTime(0.001,audioCtx.currentTime+dur);
+  o.connect(g).connect(audioCtx.destination);
+  o.start(); o.stop(audioCtx.currentTime+dur);
+}
+const sfxWhistle=p=>beep(900+p*500,.6,'sine',.08,250);
+const sfxThud  =()=>beep(90,.25,'square',.2,40);
+const sfxHit   =()=>{ beep(70,.3,'square',.25,30); beep(600,.15,'sawtooth',.1,120); };
+
+/* ================= 粒子 & 啊字 ================= */
+function spawnParticles(x,y,n){
+  for(let i=0;i<n;i++) particles.push({
+    x,y,vx:(Math.random()-.5)*7,vy:-Math.random()*7-1,
+    r:2+Math.random()*4,life:40+Math.random()*25
+  });
+}
+function updateAh(){
+  // 喊得越响，屏幕上飘的“啊”越多越大
+  if(running && loud>0.08 && Math.random()<loud*0.9){
+    ahParts.push({ x:30+Math.random()*140, y:H-60, vy:-(1.5+loud*3),
+                   size:16+loud*36+Math.random()*10, rot:(Math.random()-.5)*0.6, life:70 });
+  }
+  ahParts=ahParts.filter(a=>{ a.y+=a.vy; a.life--; return a.life>0; });
+}
+
+/* ================= 主循环 ================= */
+function update(){
+  readVol();
+  if(!running) return;
+  updateMen();
+  if(mode==='scream') updateHammer();
+  else updateObj();
+  updateAh();
+  particles=particles.filter(p=>{ p.x+=p.vx; p.y+=p.vy; p.vy+=0.3; return --p.life>0&&p.y<GROUND+40; });
+  if(shake>0) shake*=0.86;
+  if(flashText&&++flashText.age>50) flashText=null;
+}
+
+function draw(){
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.save();
+  if(shake>0.5) ctx.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);
+  const g=ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#c9c7c1'); g.addColorStop(1,'#e4e2dd');
+  ctx.fillStyle=g; ctx.fillRect(-20,-20,W+40,H+40);
+  ctx.fillStyle='#141414'; ctx.fillRect(-20,GROUND,W+40,H-GROUND+20);
+
+  if(running){
+    ctx.fillStyle='#141414'; ctx.textAlign='left';
+    ctx.font='700 16px "PingFang SC","Microsoft YaHei",sans-serif';
+    ctx.fillText(`拍扁 ${score}   连击 ${combo}   最高 ${best}`,24,34);
+
+    ctx.textAlign='center';
+    if(mode==='scream'){
+      ctx.font='700 18px "PingFang SC","Microsoft YaHei",sans-serif';
+      ctx.fillText('大喊「啊————」把锤子压下去！',W/2,34);
+      if(loud>0.05){
+        const s=30+loud*50, wob=(Math.random()-.5)*loud*24;
+        ctx.font=`900 ${s}px "PingFang SC","Microsoft YaHei",sans-serif`;
+        ctx.fillText('啊'.repeat(1+Math.floor(loud*4))+'！',W/2+wob,90+wob*0.4);
+      }
+    } else if(target && !obj){
+      ctx.font='700 20px "PingFang SC","Microsoft YaHei",sans-serif';
+      ctx.fillText('大声喊出：',W/2,52);
+      const wob=loud>0.1?(Math.random()-.5)*loud*30:0;
+      ctx.font='900 54px "PingFang SC","Microsoft YaHei",sans-serif';
+      ctx.fillText(`「${target.word}」`,W/2+wob,108+wob*0.3);
+      const r=wordTimer/WORD_TIME;
+      ctx.fillStyle='rgba(20,20,20,.2)'; ctx.fillRect(W/2-90,124,180,6);
+      ctx.fillStyle='#141414'; ctx.fillRect(W/2-90,124,180*r,6);
+    }
+  }
+
+  // 掉落物阴影
+  if(obj&&obj.state==='fall'){
+    const prog=Math.min(1,Math.max(0,(obj.y+140)/(GROUND+140)));
+    ctx.fillStyle=`rgba(20,20,20,${0.15+prog*0.3})`;
+    ctx.beginPath();
+    ctx.ellipse(obj.x,GROUND+6,obj.item.w*obj.scale*0.5*(0.4+prog*0.6),7,0,0,Math.PI*2);
+    ctx.fill();
+  }
+  // 锤子阴影
+  if(mode==='scream'&&running){
+    const prog=Math.min(1,(hammer.y+hammer.h)/GROUND);
+    ctx.fillStyle=`rgba(20,20,20,${0.1+prog*0.3})`;
+    ctx.beginPath(); ctx.ellipse(hammer.x,GROUND+6,hammer.w*0.5*(0.5+prog*0.5),7,0,0,Math.PI*2); ctx.fill();
+  }
+
+  for(const m of men) drawMan(m);
+  if(mode==='scream'&&running) drawHammer();
+
+  if(obj){
+    ctx.save(); ctx.translate(obj.x,obj.y);
+    if(obj.state==='landed'){
+      const sq=Math.max(0,1-obj.t*0.08);
+      ctx.scale(1+(1-sq)*0.15,1-(1-sq)*0.12);
+      if(obj.t>35) ctx.globalAlpha=1-(obj.t-35)/20;
+    }
+    ctx.scale(obj.scale,obj.scale);
+    ctx.fillStyle='#141414'; ctx.strokeStyle='#141414';
+    obj.item.draw(ctx);
+    ctx.restore();
+  }
+
+  ctx.fillStyle='#141414';
+  for(const p of particles){
+    ctx.globalAlpha=Math.min(1,p.life/30);
+    ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,Math.PI*2); ctx.fill();
+  }
+  ctx.globalAlpha=1;
+
+  // 飘“啊”
+  for(const a of ahParts){
+    ctx.save(); ctx.translate(a.x,a.y); ctx.rotate(a.rot);
+    ctx.globalAlpha=Math.min(1,a.life/40)*0.85;
+    ctx.font=`900 ${a.size}px "PingFang SC","Microsoft YaHei",sans-serif`;
+    ctx.fillStyle='#141414'; ctx.textAlign='center';
+    ctx.fillText('啊',0,0); ctx.restore();
+  }
+  ctx.globalAlpha=1;
+
+  if(flashText){
+    ctx.textAlign='center';
+    ctx.font='900 42px "PingFang SC","Microsoft YaHei",sans-serif';
+    ctx.fillStyle=`rgba(20,20,20,${1-flashText.age/50})`;
+    ctx.fillText(flashText.t,W/2,200-flashText.age);
+  }
+  ctx.restore();
+}
+
+function drawMan(man){
+  ctx.save();
+  ctx.translate(man.x,GROUND);
+  ctx.strokeStyle='#141414'; ctx.fillStyle='#141414';
+  ctx.lineWidth=5; ctx.lineCap='round';
+  if(!man.alive){
+    const t=Math.min(1,man.deadT/10);
+    ctx.beginPath(); ctx.ellipse(0,-6,26,8*(1-t*0.3)+3,0,0,Math.PI*2); ctx.fill();
+    if(man.deadT<60){
+      ctx.font='16px sans-serif'; ctx.textAlign='center';
+      const a=man.deadT*0.15;
+      ctx.fillText('✦',Math.cos(a)*24,-26+Math.sin(a)*6);
+      ctx.fillText('✧',-Math.cos(a)*24,-30-Math.sin(a)*6);
+    }
+  } else {
+    const ph=man.phase, d=man.dir;
+    const legA=Math.sin(ph)*0.7, legB=Math.sin(ph+Math.PI)*0.7;
+    ctx.beginPath();
+    ctx.moveTo(0,-34); ctx.lineTo(d*Math.sin(legA)*13,-17); ctx.lineTo(d*Math.sin(legA)*13+d*6,0);
+    ctx.moveTo(0,-34); ctx.lineTo(d*Math.sin(legB)*13,-17); ctx.lineTo(d*Math.sin(legB)*13+d*6,0);
+    ctx.moveTo(0,-34); ctx.lineTo(d*2,-52);
+    const armA=Math.sin(ph+Math.PI)*0.9, armB=Math.sin(ph)*0.9;
+    ctx.moveTo(d*1,-50); ctx.lineTo(d*Math.sin(armA)*11,-40);
+    ctx.moveTo(d*1,-50); ctx.lineTo(d*Math.sin(armB)*11,-40);
+    ctx.stroke();
+    ctx.beginPath(); ctx.arc(d*3,-60,8.5,0,Math.PI*2); ctx.fill();
+  }
+  if(man.bubble&&man.bubbleT>0){
+    ctx.font='700 15px "PingFang SC","Microsoft YaHei",sans-serif';
+    const tw=ctx.measureText(man.bubble).width;
+    ctx.globalAlpha=Math.min(1,man.bubbleT/20);
+    ctx.fillStyle='#141414';
+    roundRectP(ctx,-tw/2-10,-102,tw+20,26,6); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(-4,-76); ctx.lineTo(4,-76); ctx.lineTo(0,-68); ctx.fill();
+    ctx.fillStyle='#fff'; ctx.textAlign='center';
+    ctx.fillText(man.bubble,0,-84);
+    ctx.globalAlpha=1;
+  }
+  ctx.restore();
+}
+function roundRectP(c,x,y,w,h,r){
+  c.beginPath();
+  c.moveTo(x+r,y); c.arcTo(x+w,y,x+w,y+h,r); c.arcTo(x+w,y+h,x,y+h,r);
+  c.arcTo(x,y+h,x,y,r); c.arcTo(x,y,x+w,y,r); c.closePath();
+}
+
+/* ================= 物品剪影 ================= */
+function drawPiano(c){
+  c.beginPath();
+  c.moveTo(-85,10); c.lineTo(85,10); c.lineTo(85,-30);
+  c.bezierCurveTo(40,-30,30,-55,-20,-55);
+  c.lineTo(-85,-55); c.closePath(); c.fill();
+  c.fillStyle='#e4e2dd'; c.fillRect(-78,-8,140,10);
+  c.fillStyle='#141414';
+  for(let i=0;i<10;i++) c.fillRect(-74+i*14,-8,4,10);
+  c.fillRect(-80,10,10,45); c.fillRect(70,10,10,45); c.fillRect(-5,10,10,45);
+}
+function drawFridge(c){
+  roundRectP(c,-45,-75,90,150,8); c.fill();
+  c.strokeStyle='#e4e2dd'; c.lineWidth=4;
+  c.beginPath(); c.moveTo(-45,-25); c.lineTo(45,-25); c.stroke();
+  c.beginPath(); c.moveTo(32,-60); c.lineTo(32,-38); c.moveTo(32,-12); c.lineTo(32,40); c.stroke();
+}
+function drawBomb(c){
+  c.beginPath(); c.arc(0,10,42,0,Math.PI*2); c.fill();
+  c.fillRect(-10,-42,20,14);
+  c.lineWidth=5; c.beginPath(); c.moveTo(0,-42); c.quadraticCurveTo(18,-58,30,-50); c.stroke();
+  c.fillStyle='#e4e2dd'; c.beginPath(); c.arc(-14,-2,8,0,Math.PI*2); c.fill();
+  c.fillStyle='#141414';
+  c.beginPath(); c.moveTo(30,-56); c.lineTo(36,-62); c.moveTo(34,-48); c.lineTo(42,-50); c.stroke();
+}
+function drawMeteor(c){
+  c.beginPath();
+  c.moveTo(-55,20); c.quadraticCurveTo(-60,-20,-25,-40);
+  c.quadraticCurveTo(10,-58,45,-30); c.quadraticCurveTo(62,-5,50,25);
+  c.quadraticCurveTo(20,48,-20,42); c.closePath(); c.fill();
+  c.fillStyle='#e4e2dd';
+  c.beginPath(); c.arc(-15,-8,7,0,Math.PI*2); c.fill();
+  c.beginPath(); c.arc(18,12,10,0,Math.PI*2); c.fill();
+  c.beginPath(); c.arc(22,-18,5,0,Math.PI*2); c.fill();
+  c.fillStyle='#141414';
+  c.globalAlpha=.5;
+  c.beginPath(); c.moveTo(-30,-38); c.lineTo(-46,-70); c.lineTo(-18,-46); c.closePath(); c.fill();
+  c.beginPath(); c.moveTo(10,-50); c.lineTo(6,-80); c.lineTo(26,-44); c.closePath(); c.fill();
+  c.globalAlpha=1;
+}
+function drawToilet(c){
+  c.beginPath(); c.ellipse(0,-8,38,20,0,0,Math.PI*2); c.fill();
+  c.fillRect(-16,-55,32,40);
+  c.beginPath(); c.moveTo(-28,4); c.lineTo(28,4); c.lineTo(16,55); c.lineTo(-16,55); c.closePath(); c.fill();
+  c.fillStyle='#e4e2dd'; c.beginPath(); c.ellipse(0,-8,24,11,0,0,Math.PI*2); c.fill();
+  c.fillStyle='#141414';
+}
+function drawSafe(c){
+  roundRectP(c,-55,-55,110,110,10); c.fill();
+  c.strokeStyle='#e4e2dd'; c.lineWidth=5;
+  c.beginPath(); c.arc(8,0,22,0,Math.PI*2); c.stroke();
+  c.beginPath(); c.moveTo(8,0); c.lineTo(8,-14); c.moveTo(8,0); c.lineTo(20,8); c.stroke();
+  c.beginPath(); c.moveTo(-38,-30); c.lineTo(-38,30); c.stroke();
+}
+
+/* ================= 字幕 ================= */
+let subTimer=null;
+function showSubtitle(t){
+  const s=$('subtitle');
+  s.textContent=t; s.style.opacity=1;
+  clearTimeout(subTimer);
+  subTimer=setTimeout(()=>s.style.opacity=0,2500);
+}
+
+/* ================= 启动 ================= */
+async function start(m){
+  $('err').textContent='';
+  try{ await initMic(); if(audioCtx.state==='suspended') await audioCtx.resume(); }
+  catch(e){ $('err').textContent='无法访问麦克风：'+e.message+'（手机浏览器需通过 HTTPS 或本地文件打开）'; return; }
+  mode=m;
+  if(m==='word'){
+    if(!initSpeech()) showSubtitle('此浏览器不支持语音识别：出词后持续大吼也能触发');
+    nextWord();
+  }
+  $('modeTag').textContent = m==='scream' ? '😱 啊啊啊模式' : '🗣️ 喊词模式 (zh-CN)';
+  $('overlay').style.display='none';
+  running=true;
+}
+$('btnScream').onclick=()=>start('scream');
+$('btnWord').onclick=()=>start('word');
+document.addEventListener('keydown',e=>{
+  if(e.key==='j'||e.key==='J'){ simKey=true; if(running&&mode==='word'&&!obj) trigger(); }
+});
+document.addEventListener('keyup',e=>{ if(e.key==='j'||e.key==='J') simKey=false; });
+// 移动端：按住画面 = 模拟喊叫（没麦克风时的备用操作）
+cv.addEventListener('touchstart',e=>{
+  e.preventDefault();
+  if(!running) return;
+  simKey=true;
+  if(mode==='word'&&!obj) trigger();
+},{passive:false});
+cv.addEventListener('touchend',()=>{ simKey=false; });
+cv.addEventListener('touchcancel',()=>{ simKey=false; });
+
+(function loop(){ update(); draw(); requestAnimationFrame(loop); })();
+</script>
+</body>
+</html>
