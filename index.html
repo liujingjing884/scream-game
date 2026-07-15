@@ -82,6 +82,7 @@
   <span>🎙️</span>
   <div id="volwrap"><div id="vol"></div><div id="thmark"></div></div>
   <span id="modeTag">未开始</span>
+  <button id="mute" title="音效开关" style="background:#333;border:none;color:#eee;border-radius:10px;padding:2px 10px;cursor:pointer;font-size:14px">🔊</button>
   <label style="display:flex;align-items:center;gap:6px;color:#999;font-size:12px">
     灵敏度 <input type="range" id="sens" min="1" max="100" value="70">
   </label>
@@ -145,6 +146,7 @@ function readVol(){
   volMax=Math.max(volMax,vol);
   const th=threshold();
   loud=Math.max(0, Math.min(1,(vol-th)/0.10));
+  if(performance.now()<sfxGuardUntil) loud*=0.2;  // 音效播放期间防自触发
   loudDur = loud>0.05 ? loudDur+1 : 0;
   $('vol').style.width=Math.min(100, vol*420)+'%';
   $('thmark').style.left=Math.min(96, th*420)+'%';
@@ -175,6 +177,7 @@ function squash(m){
   shake=Math.max(shake,14);
   flashText={t: combo>1?`连击 x${combo}！`:'拍扁！ +1', age:0};
   sfxHit();
+  if(combo>1&&combo%3===0){ const c=combo; setTimeout(()=>speak(`连击${c}，太猛了！`,1.7,1.7),1000); }
 }
 function updateMen(){
   const targetCount = score>=12?3 : score>=5?2 : 1;
@@ -195,6 +198,7 @@ function updateMen(){
       if(--m.tauntCd<=0){
         m.bubble=TAUNTS[(Math.random()*TAUNTS.length)|0]; m.bubbleT=90;
         m.tauntCd=260+Math.random()*300;
+        if(Math.random()<0.25) speak(m.bubble,1.4,1.5);
       }
     } else if(++m.deadT>70){
       m.alive=true; m.x=Math.random()<.5?60:W-60; m.dir=m.x<W/2?1:-1;
@@ -231,6 +235,7 @@ function updateHammer(){
   if(bottom>=GROUND){
     hammer.y=GROUND-hammer.h;
     if(hammer.vy>5){ shake=Math.max(shake,hammer.vy*0.7); spawnParticles(hammer.x,GROUND,12); sfxThud(); }
+    else if(hammer.vy>2) sfxBoing();
     hammer.vy=-Math.abs(hammer.vy)*0.32;
   }
 }
@@ -302,6 +307,7 @@ function updateObj(){
         const m=men[0];
         m.bubble=ESCAPE_TAUNTS[(Math.random()*ESCAPE_TAUNTS.length)|0]; m.bubbleT=90;
         flashText={t:'被躲开了！',age:0}; shake=8; sfxThud();
+        if(Math.random()<0.6) setTimeout(()=>speak(m.bubble,1.5,1.5),350);
       }
       if(obj.item.word==='炸弹'){ shake=18; spawnParticles(obj.x,GROUND-20,30); sfxHit(); }
     }
@@ -332,9 +338,12 @@ function initSpeech(){
   return true;
 }
 
-/* ================= 音效 ================= */
+/* ================= 音效（魔性版） ================= */
+let muted=false, sfxGuardUntil=0;
+// 播放音效后短暂降低麦克风判定，防止喇叭声音把锤子自己触发了
+function sfxGuard(ms){ sfxGuardUntil=Math.max(sfxGuardUntil,performance.now()+ms); }
 function beep(freq,dur,type,gain,slide){
-  if(!audioCtx) return;
+  if(!audioCtx||muted) return;
   const o=audioCtx.createOscillator(), g=audioCtx.createGain();
   o.type=type||'sine'; o.frequency.value=freq;
   if(slide) o.frequency.exponentialRampToValueAtTime(slide,audioCtx.currentTime+dur);
@@ -342,9 +351,38 @@ function beep(freq,dur,type,gain,slide){
   o.connect(g).connect(audioCtx.destination);
   o.start(); o.stop(audioCtx.currentTime+dur);
 }
-const sfxWhistle=p=>beep(900+p*500,.6,'sine',.08,250);
-const sfxThud  =()=>beep(90,.25,'square',.2,40);
-const sfxHit   =()=>{ beep(70,.3,'square',.25,30); beep(600,.15,'sawtooth',.1,120); };
+function noiseBurst(dur,gain,cutoff){
+  if(!audioCtx||muted) return;
+  const n=(audioCtx.sampleRate*dur)|0, buf=audioCtx.createBuffer(1,n,audioCtx.sampleRate);
+  const d=buf.getChannelData(0);
+  for(let i=0;i<n;i++) d[i]=(Math.random()*2-1)*(1-i/n);
+  const s=audioCtx.createBufferSource(); s.buffer=buf;
+  const f=audioCtx.createBiquadFilter(); f.type='lowpass'; f.frequency.value=cutoff||800;
+  const g=audioCtx.createGain(); g.gain.value=gain;
+  s.connect(f); f.connect(g); g.connect(audioCtx.destination); s.start();
+}
+// 魔性电子配音（系统 TTS，拉高音调加快语速）
+function speak(text,pitch,rate){
+  if(muted||!('speechSynthesis' in window)) return;
+  try{
+    if(speechSynthesis.speaking) speechSynthesis.cancel();
+    const u=new SpeechSynthesisUtterance(text);
+    u.lang='zh-CN'; u.pitch=pitch||1.9; u.rate=rate||1.6; u.volume=1;
+    speechSynthesis.speak(u);
+    sfxGuard(500+text.length*250);
+  }catch(_){}
+}
+const DEATH_CRIES=['啊！','哎哟喂！','我勒个去！','妈呀！','痛痛痛痛！','鼠鼠我啊，被砸了！'];
+function sfxWhistle(p){ beep(1000+p*600,.7,'sine',.1,220); sfxGuard(350); }
+function sfxThud(){ beep(80,.25,'square',.22,35); noiseBurst(.15,.25,500); sfxGuard(280); }
+function sfxBoing(){ beep(170,.28,'triangle',.13,65); }
+function sfxHit(){
+  beep(1500,.15,'sine',.18,280);   // 玩具 squeak
+  noiseBurst(.22,.3,900);          // 啪叽
+  beep(65,.35,'square',.25,30);    // 闷响
+  speak(DEATH_CRIES[(Math.random()*DEATH_CRIES.length)|0],1.9+Math.random()*.3,1.7);
+  sfxGuard(900);
+}
 
 /* ================= 粒子 & 啊字 ================= */
 function spawnParticles(x,y,n){
@@ -615,6 +653,11 @@ async function start(m){
 }
 $('btnScream').onclick=()=>start('scream');
 $('btnWord').onclick=()=>start('word');
+$('mute').onclick=()=>{
+  muted=!muted;
+  $('mute').textContent=muted?'🔇':'🔊';
+  if(muted&&'speechSynthesis' in window){ try{ speechSynthesis.cancel(); }catch(_){} }
+};
 document.addEventListener('keydown',e=>{
   if(e.key==='j'||e.key==='J'){ simKey=true; if(running&&mode==='word'&&!obj) trigger(); }
 });
