@@ -109,18 +109,22 @@ window.addEventListener('orientationchange',()=>setTimeout(resize,200));
 resize();
 
 /* ================= 音频：音量 + 自动校准 ================= */
-let audioCtx, analyser, micData;
-let vol=0, noiseFloor=0.01, loud=0, loudDur=0, simKey=false;
+let audioCtx, analyser, micData, micStream;
+let vol=0, noiseFloor=0.01, loud=0, loudDur=0, simKey=false, volMax=0, watchdogT=0;
 async function initMic(){
-  const stream=await navigator.mediaDevices.getUserMedia({
+  // audioCtx 必须已在点击手势里同步创建并 resume（iOS 要求）
+  micStream=await navigator.mediaDevices.getUserMedia({
     audio:{ echoCancellation:false, noiseSuppression:false, autoGainControl:true }
   });
-  audioCtx=new (window.AudioContext||window.webkitAudioContext)();
-  const src=audioCtx.createMediaStreamSource(stream);
+  const src=audioCtx.createMediaStreamSource(micStream);
   analyser=audioCtx.createAnalyser(); analyser.fftSize=1024;
   src.connect(analyser);
   micData=new Uint8Array(analyser.fftSize);
 }
+// iOS 等平台随时可能挂起音频上下文：任何触摸/点击都尝试唤醒
+['touchstart','click'].forEach(ev=>document.addEventListener(ev,()=>{
+  if(audioCtx&&audioCtx.state!=='running') audioCtx.resume().catch(()=>{});
+},{passive:true}));
 function threshold(){
   // 灵敏度越高，阈值越低。噪音地板自动垫底。
   const s=$('sens').value/100;                       // 0.01~1
@@ -138,6 +142,7 @@ function readVol(){
     else noiseFloor=Math.min(noiseFloor*1.0005+0.00001, 0.06);
   }
   if(simKey) vol=Math.max(vol,0.28);
+  volMax=Math.max(volMax,vol);
   const th=threshold();
   loud=Math.max(0, Math.min(1,(vol-th)/0.10));
   loudDur = loud>0.05 ? loudDur+1 : 0;
@@ -361,6 +366,16 @@ function updateAh(){
 function update(){
   readVol();
   if(!running) return;
+  // 收音自检：开始后若一直收不到声音，给出明确提示
+  if(++watchdogT%300===0){
+    if(audioCtx&&audioCtx.state!=='running'){
+      audioCtx.resume().catch(()=>{});
+      showSubtitle('🔇 音频被系统暂停了，点一下屏幕唤醒');
+    } else if(volMax<0.015){
+      showSubtitle('⚠️ 收不到声音：请到 系统设置→'+(/iPhone|iPad/.test(navigator.userAgent)?'Safari':'浏览器')+'→麦克风 确认已允许');
+    }
+    volMax=0;
+  }
   updateMen();
   if(mode==='scream') updateHammer();
   else updateObj();
@@ -575,8 +590,20 @@ function showSubtitle(t){
 /* ================= 启动 ================= */
 async function start(m){
   $('err').textContent='';
-  try{ await initMic(); if(audioCtx.state==='suspended') await audioCtx.resume(); }
-  catch(e){ $('err').textContent='无法访问麦克风：'+e.message+'（手机浏览器需通过 HTTPS 或本地文件打开）'; return; }
+  if(/MicroMessenger|WeiBo|QQ\/|XiaoHongShu|discover\/|DingTalk/i.test(navigator.userAgent)){
+    $('err').textContent='当前在 App 内置浏览器中，无法使用麦克风。请点右上角「···」→ 在浏览器中打开'; return;
+  }
+  if(!window.isSecureContext){ $('err').textContent='当前不是 HTTPS 环境，浏览器禁用了麦克风'; return; }
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){
+    $('err').textContent='此浏览器不支持麦克风，请换 Safari 或 Chrome 打开'; return;
+  }
+  // 必须在点击手势内【同步】创建并唤醒 AudioContext（iOS 硬性要求）
+  if(!audioCtx){ try{ audioCtx=new (window.AudioContext||window.webkitAudioContext)(); }catch(e){} }
+  if(audioCtx) audioCtx.resume().catch(()=>{});
+  try{ await initMic(); }
+  catch(e){ $('err').textContent='无法访问麦克风：'+e.name+' '+e.message; return; }
+  if(audioCtx.state!=='running') audioCtx.resume().catch(()=>{});
+  watchdogT=0; volMax=0;
   mode=m;
   if(m==='word'){
     if(!initSpeech()) showSubtitle('此浏览器不支持语音识别：出词后持续大吼也能触发');
