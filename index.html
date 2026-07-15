@@ -99,8 +99,10 @@ function resize(){
   GROUND=H-72;
   dpr=Math.min(2,window.devicePixelRatio||1);
   cv.width=W*dpr; cv.height=H*dpr;
-  if(typeof hammer!=='undefined'){ hammer.x=Math.min(hammer.x,W-40); }
-  if(typeof men!=='undefined') for(const m of men) m.x=Math.max(40,Math.min(m.x,W-40));
+  try{
+    hammer.x=Math.min(hammer.x,W-40);
+    for(const m of men) m.x=Math.max(40,Math.min(m.x,W-40));
+  }catch(_){/* 首次调用时 hammer/men 尚未定义，忽略 */}
 }
 window.addEventListener('resize',resize);
 window.addEventListener('orientationchange',()=>setTimeout(resize,200));
